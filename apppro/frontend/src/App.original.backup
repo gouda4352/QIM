@@ -1,0 +1,812 @@
+import React, { useEffect, useState } from 'react';
+
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:8000';
+
+function App() {
+  const [token, setToken] = useState(() => localStorage.getItem('token') || '');
+  const [currentUser, setCurrentUser] = useState(null);
+
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('');
+  const [authError, setAuthError] = useState('');
+
+  const [conversations, setConversations] = useState([]);
+  const [selectedConversation, setSelectedConversation] = useState(null);
+  const [conversationTitle, setConversationTitle] = useState('');
+  const [participantUsername, setParticipantUsername] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState('all');
+
+  const [sessionStatus, setSessionStatus] = useState('No session');
+  const [sessionInfo, setSessionInfo] = useState(null);
+
+  const [messageText, setMessageText] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [isTyping, setIsTyping] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [filePreviews, setFilePreviews] = useState({}); // messageId -> object URL
+
+  const hasSession = sessionStatus === 'Session active';
+
+  const authHeaders = token
+    ? {
+        Authorization: `Bearer ${token}`,
+      }
+    : {};
+
+  const handleRegister = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    try {
+      const res = await fetch(`${API_BASE}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, email: email || null }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setAuthError(data.detail || 'Registration failed');
+        return;
+      }
+      // After successful registration, switch to login
+      setAuthMode('login');
+    } catch (err) {
+      console.error(err);
+      setAuthError('Registration error');
+    }
+  };
+
+  const rotateSession = async () => {
+    if (!selectedConversation) return;
+    setLoading(true);
+    try {
+      const body = { conversation_id: selectedConversation.id };
+      const res = await fetch(`${API_BASE}/session/rotate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (data.status === 'ok') {
+        setSessionStatus('Session active');
+        setSessionInfo(data);
+        // refresh conversation list so qkd_active remains accurate
+        fetchConversations();
+      } else {
+        alert(`Rotate failed: ${data.status}`);
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Error rotating key');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const initials = (name) =>
+    (name || '')
+      .split(' ')
+      .map((s) => s[0])
+      .filter(Boolean)
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+
+  const filteredConversations = conversations
+    .filter((c) => {
+      const hay = `${c.title || ''} ${c.participant_username || ''}`.toLowerCase();
+      return hay.includes(searchQuery.toLowerCase());
+    })
+    .filter((c) => {
+      if (activeFilter === 'unanswered') return (c.unread_count || 0) > 0;
+      if (activeFilter === 'pinned') return !!c.is_pinned;
+      return true;
+    })
+    .sort((a, b) => (b.last_message_at || '').localeCompare(a.last_message_at || ''));
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    try {
+      const form = new URLSearchParams();
+      form.append('username', username);
+      form.append('password', password);
+
+      const res = await fetch(`${API_BASE}/auth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setAuthError(data.detail || 'Login failed');
+        return;
+      }
+      const data = await res.json();
+      const accessToken = data.access_token;
+      setToken(accessToken);
+      localStorage.setItem('token', accessToken);
+    } catch (err) {
+      console.error(err);
+      setAuthError('Login error');
+    }
+  };
+
+  const handleLogout = () => {
+    setToken('');
+    localStorage.removeItem('token');
+    setCurrentUser(null);
+    setConversations([]);
+    setSelectedConversation(null);
+    setMessages([]);
+    setSessionStatus('No session');
+    setSessionInfo(null);
+  };
+
+  const fetchCurrentUser = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE}/me`, {
+        headers: {
+          ...authHeaders,
+        },
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          handleLogout();
+        }
+        return;
+      }
+      const data = await res.json();
+      setCurrentUser(data);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const fetchConversations = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE}/conversations`, {
+        headers: {
+          ...authHeaders,
+        },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setConversations(data);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleCreateConversation = async (e) => {
+    e.preventDefault();
+    if (!participantUsername.trim()) return;
+    try {
+      const res = await fetch(`${API_BASE}/conversations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          title: conversationTitle || null,
+          participant_username: participantUsername,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || 'Failed to create conversation');
+        return;
+      }
+      setConversationTitle('');
+      setParticipantUsername('');
+      await fetchConversations();
+      setSelectedConversation(data);
+      setSessionStatus('No session');
+      setSessionInfo(null);
+      setMessages([]);
+    } catch (err) {
+      console.error(err);
+      alert('Error creating conversation');
+    }
+  };
+
+  const startSession = async () => {
+    if (!selectedConversation) return;
+    setLoading(true);
+    setSessionStatus('Starting session...');
+    setSessionInfo(null);
+    try {
+      const body = { conversation_id: selectedConversation.id };
+      const res = await fetch(`${API_BASE}/session/start`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (data.status === 'ok') {
+        setSessionStatus('Session active');
+        setSessionInfo(data);
+      } else {
+        setSessionStatus(`Session failed: ${data.status}`);
+        setSessionInfo(data);
+      }
+    } catch (err) {
+      console.error(err);
+      setSessionStatus('Error starting session');
+      setSessionInfo(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchMessages = async () => {
+    if (!selectedConversation) return;
+    try {
+      const url = `${API_BASE}/message/list?conversation_id=${selectedConversation.id}`;
+      const res = await fetch(url, {
+        headers: {
+          ...authHeaders,
+        },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setMessages(data.messages || []);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const sendMessage = async () => {
+    if (!messageText.trim() || !selectedConversation) return;
+    setLoading(true);
+    try {
+      const body = {
+        conversation_id: selectedConversation.id,
+        text: messageText,
+      };
+      const res = await fetch(`${API_BASE}/message/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        alert(`Send failed: ${errData.detail || res.status}`);
+      } else {
+        setMessageText('');
+        await fetchMessages();
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Error sending message');
+    } finally {
+      setLoading(false);
+      setIsTyping(false);
+    }
+  };
+
+  const handleUploadFile = async (e) => {
+    if (!selectedConversation) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const form = new FormData();
+      form.append('conversation_id', String(selectedConversation.id));
+      form.append('file', file);
+
+      const res = await fetch(`${API_BASE}/file/upload`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+        },
+        body: form,
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        alert(`Upload failed: ${errData.detail || res.status}`);
+      } else {
+        await fetchMessages();
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Error uploading file');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleMessageKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (hasSession && !loading) {
+        sendMessage();
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (token) {
+      fetchCurrentUser();
+      fetchConversations();
+    }
+  }, [token]);
+
+  // Poll messages whenever a conversation is selected
+  useEffect(() => {
+    if (selectedConversation) {
+      fetchMessages();
+      const id = setInterval(fetchMessages, 3000);
+      return () => clearInterval(id);
+    }
+  }, [selectedConversation]);
+
+  useEffect(() => {
+    const container = document.getElementById('chat-scroll-container');
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [messages]);
+
+  if (!token || !currentUser) {
+    return (
+      <div className="app-root">
+        <div className="app-shell" style={{ maxWidth: 420 }}>
+          <div
+            style={{
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <header className="app-header" style={{ borderRadius: 16 }}>
+              <div className="app-header-left">
+                <div className="app-logo">QK</div>
+                <div className="app-title">BB84 Messenger</div>
+              </div>
+            </header>
+
+            <div
+              style={{
+                padding: '14px 18px',
+                background: 'rgba(255,255,255,0.9)',
+                borderRadius: 18,
+                boxShadow: '0 12px 30px rgba(148,163,184,0.35)',
+                border: '1px solid rgba(191,219,254,1)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', gap: '4px' }}>
+                <button
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError('');
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '6px 0',
+                    borderRadius: 999,
+                    border:
+                      authMode === 'login'
+                        ? '1px solid rgba(59,130,246,0.9)'
+                        : '1px solid transparent',
+                    background:
+                      authMode === 'login'
+                        ? 'linear-gradient(135deg,#3b82f6,#06b6d4)'
+                        : 'transparent',
+                    color: authMode === 'login' ? '#eff6ff' : '#374151',
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Login
+                </button>
+                <button
+                  onClick={() => {
+                    setAuthMode('register');
+                    setAuthError('');
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '6px 0',
+                    borderRadius: 999,
+                    border:
+                      authMode === 'register'
+                        ? '1px solid rgba(59,130,246,0.9)'
+                        : '1px solid transparent',
+                    background:
+                      authMode === 'register'
+                        ? 'linear-gradient(135deg,#3b82f6,#06b6d4)'
+                        : 'transparent',
+                    color: authMode === 'register' ? '#eff6ff' : '#374151',
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Register
+                </button>
+              </div>
+
+              {authMode === 'register' ? (
+                <form
+                  onSubmit={handleRegister}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                >
+                  <input
+                    className="field-input"
+                    placeholder="Username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="field-input"
+                    type="email"
+                    placeholder="Email (optional)"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
+                  <input
+                    className="field-input"
+                    type="password"
+                    placeholder="Password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                  {authError && <div className="auth-error">{authError}</div>}
+                  <button type="submit" className="sidebar-new-btn" style={{ marginTop: 6 }}>
+                    Create account
+                  </button>
+                </form>
+              ) : (
+                <form
+                  onSubmit={handleLogin}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                >
+                  <input
+                    className="field-input"
+                    placeholder="Username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="field-input"
+                    type="password"
+                    placeholder="Password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                  {authError && <div className="auth-error">{authError}</div>}
+                  <button type="submit" className="sidebar-new-btn" style={{ marginTop: 6 }}>
+                    Sign in
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-root">
+      <div className="app-shell">
+        <header className="app-header">
+          <div className="app-header-left">
+            <div className="app-logo">QK</div>
+            <div className="app-title">BB84 Messenger</div>
+          </div>
+          <div className="app-header-right">
+            <span className="app-badge-label">Logged in as</span>
+            <span className="app-user-pill">{currentUser?.username}</span>
+            <button className="app-logout-btn" onClick={handleLogout}>
+              Logout
+            </button>
+          </div>
+        </header>
+
+        <div className="app-body">
+          <aside className="sidebar">
+            <div className="sidebar-header">
+              <div className="sidebar-title">Conversations</div>
+              <div className="sidebar-chip">Secure</div>
+            </div>
+
+            <div className="sidebar-form">
+              <form
+                onSubmit={handleCreateConversation}
+                style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+              >
+                <input
+                  className="field-input"
+                  placeholder="Participant username *"
+                  value={participantUsername}
+                  onChange={(e) => setParticipantUsername(e.target.value)}
+                  required
+                />
+                <input
+                  className="field-input"
+                  placeholder="Title (optional)"
+                  value={conversationTitle}
+                  onChange={(e) => setConversationTitle(e.target.value)}
+                />
+                <button type="submit" className="sidebar-new-btn">
+                  START CHAT
+                </button>
+              </form>
+            </div>
+
+            {/* Search + Filters */}
+            <div style={{ padding: '8px 10px' }}>
+              <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 6 }}>Search conversations</div>
+              <input
+                className="field-input"
+                placeholder="Search..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 6, padding: '0 10px 8px' }}>
+              {['all', 'unanswered', 'pinned'].map((f) => (
+                <button
+                  key={f}
+                  className={`chip ${activeFilter === f ? 'chip-active' : ''}`}
+                  onClick={() => setActiveFilter(f)}
+                  type="button"
+                >
+                  {f === 'all' ? 'All' : f === 'unanswered' ? 'Unanswered' : 'Pinned'}
+                </button>
+              ))}
+            </div>
+
+            <div className="sidebar-list">
+              {filteredConversations.length === 0 && (
+                <div className="sidebar-empty">No conversations yet. Create one above.</div>
+              )}
+              {filteredConversations.map((conv) => (
+                <div
+                  key={conv.id}
+                  className={
+                    'sidebar-conv' +
+                    (selectedConversation && selectedConversation.id === conv.id ? ' active' : '')
+                  }
+                  onClick={() => {
+                    setSelectedConversation(conv);
+                    setSessionStatus(conv.qkd_active ? 'Session active' : 'No session');
+                    setSessionInfo(null);
+                    setMessages([]);
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 10 }}
+                >
+                  <div className="avatar-badge">{initials(conv.participant_username || conv.title || 'U')}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div className="sidebar-conv-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {conv.participant_username || conv.title || 'Chat'}
+                      </div>
+                      <div className="sidebar-conv-time">
+                        {conv.last_message_at ? new Date(conv.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                      </div>
+                    </div>
+                    <div className="sidebar-conv-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {conv.last_message || (conv.qkd_active ? 'QKD active' : 'No messages yet')}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
+
+          <section className="chat-column">
+            <div className="chat-header">
+              <div>
+                <div className="chat-header-title">
+                  {selectedConversation
+                    ? selectedConversation.participant_username || selectedConversation.title || 'Chat'
+                    : 'No conversation selected'}
+                </div>
+                <div className="chat-header-sub">
+                  {selectedConversation
+                    ? hasSession
+                      ? (() => {
+                          const bits = sessionInfo?.final_key_bits ?? 256;
+                          const qberVal = sessionInfo?.qber;
+                          const qber = typeof qberVal === 'number' ? qberVal.toFixed(3) : '0.000';
+                          return `QKD active • key bits: ${bits} • QBER: ${qber}`;
+                        })()
+                      : sessionStatus
+                    : 'Select or create a conversation'}
+                </div>
+              </div>
+              <div className="chat-header-actions" style={{ display: 'flex', gap: 8 }}>
+                {selectedConversation && !hasSession && (
+                  <button onClick={startSession} disabled={loading}>
+                    Start BB84 session
+                  </button>
+                )}
+                {selectedConversation && hasSession && (
+                  <button onClick={rotateSession} disabled={loading}>
+                    Rotate key
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="chat-main-wrap">
+              <div className="chat-main" id="chat-scroll-container">
+                {(!selectedConversation || messages.length === 0) && (
+                  <div className="chat-empty">
+                    {selectedConversation
+                      ? 'No messages yet.'
+                      : 'Select or create a conversation.'}
+                  </div>
+                )}
+
+                {messages.map((m, idx) => {
+                  const isOwn = m.from === currentUser?.username;
+                  const isFile = m.is_file;
+                  const mainText = isFile
+                    ? `File: ${m.file_name || 'file'}${
+                        m.file_size ? ` (${Math.round(m.file_size / 1024) || 1} KB)` : ''
+                      }`
+                    : m.text;
+
+                  const handleClick = async () => {
+                    if (!isFile) return;
+                    try {
+                      const res = await fetch(`${API_BASE}/file/download/${m.id}`, {
+                        headers: {
+                          ...authHeaders,
+                        },
+                      });
+                      if (!res.ok) {
+                        console.error('Download failed', res.status);
+                        return;
+                      }
+                      const blob = await res.blob();
+
+                      if (m.file_name && m.file_name.match(/\.(png|jpe?g|gif|webp)$/i)) {
+                        const url = window.URL.createObjectURL(blob);
+                        setFilePreviews((prev) => ({ ...prev, [m.id]: url }));
+                      } else if (m.file_name && m.file_name.match(/\.pdf$/i)) {
+                        const pdfBlob = new Blob([blob], { type: 'application/pdf' });
+                        const url = window.URL.createObjectURL(pdfBlob);
+                        window.open(url, '_blank');
+                      } else {
+                        const url = window.URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = m.file_name || 'file';
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                      }
+                    } catch (err) {
+                      console.error('Download error', err);
+                    }
+                  };
+
+                  return (
+                    <div
+                      key={idx}
+                      className={`chat-row ${isOwn ? 'self' : 'other'}`}
+                    >
+                      <div
+                        className={
+                          'chat-bubble ' + (isOwn ? 'self' : 'other')
+                        }
+                      >
+                        <div className="chat-bubble-from">
+                          {isOwn ? 'You' : m.from}
+                        </div>
+                        <div
+                          className={
+                            'chat-bubble-text ' + (isFile ? 'file' : '')
+                          }
+                          onClick={handleClick}
+                        >
+                          {mainText}
+                        </div>
+                        {isFile && filePreviews[m.id] && (
+                          <div style={{ marginTop: 4 }}>
+                            {m.file_name &&
+                            m.file_name.match(/\.(png|jpe?g|gif|webp)$/i) ? (
+                              <img
+                                src={filePreviews[m.id]}
+                                alt={m.file_name}
+                                style={{ maxWidth: 200, borderRadius: 4 }}
+                              />
+                            ) : null}
+                          </div>
+                        )}
+                        {m.created_at && (
+                          <div className="chat-bubble-time">
+                            {new Date(m.created_at).toLocaleTimeString()}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="chat-input-bar">
+              <div className="chat-input-inner">
+                <div className="chat-input-top">
+                  <span className="chat-typing-indicator">
+                    {isTyping && hasSession ? 'Typing…' : '\u00A0'}
+                  </span>
+                  <label className="chat-file-input">
+                    Attach file
+                    <input
+                      type="file"
+                      style={{ display: 'none' }}
+                      onChange={handleUploadFile}
+                      disabled={!hasSession || !selectedConversation}
+                    />
+                  </label>
+                </div>
+
+                <div className="chat-input-area">
+                  <textarea
+                    className="chat-textarea"
+                    rows={2}
+                    value={messageText}
+                    onChange={(e) => {
+                      setMessageText(e.target.value);
+                      setIsTyping(Boolean(e.target.value));
+                    }}
+                    onKeyDown={handleMessageKeyDown}
+                    placeholder={
+                      hasSession && selectedConversation
+                        ? 'Type a message'
+                        : selectedConversation
+                        ? 'Start BB84 session to send secure messages'
+                        : 'Select or create a conversation first'
+                    }
+                    disabled={!hasSession || !selectedConversation}
+                  />
+                  <button
+                    className={
+                      'chat-send-btn' +
+                      (!hasSession || loading || !selectedConversation
+                        ? ' disabled'
+                        : '')
+                    }
+                    onClick={sendMessage}
+                    disabled={!hasSession || loading || !selectedConversation}
+                  >
+                    ➤
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default App;
