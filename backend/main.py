@@ -9,21 +9,22 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 import os
 
-from .crypto.bb84 import run_bb84_key_exchange
-from .crypto.reconcile import reconcile_key
-from .crypto.dft_process import apply_dft_idft
-from .crypto.derive_key import derive_final_key
-from .crypto.symmetric import decrypt_message, encrypt_message
-from .auth import (
+from crypto.bb84 import run_bb84_key_exchange
+from crypto.reconcile import reconcile_key
+from crypto.dft_process import apply_dft_idft
+from crypto.derive_key import derive_final_key
+from crypto.symmetric import decrypt_message, encrypt_message
+
+from auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
     authenticate_user,
     create_access_token,
     get_current_user,
     get_password_hash,
 )
-from .database import Base, engine, get_db
-from .models import Conversation, ConversationParticipant, Message, SessionKey, User
 
+from database import Base, engine, get_db
+from models import Conversation, ConversationParticipant, Message, SessionKey, User
 
 app = FastAPI(title="BB84 Messenger Backend")
 
