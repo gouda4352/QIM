@@ -7,8 +7,8 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
-from .database import get_db
-from .models import User
+from database import get_db
+from models import User
 
 SECRET_KEY = "CHANGE_ME_TO_A_RANDOM_SECRET"  # TODO: move to environment variable
 ALGORITHM = "HS256"
